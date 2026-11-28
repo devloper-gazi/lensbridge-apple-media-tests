@@ -44,6 +44,6 @@ import json, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text())
 print(json.dumps(summary, indent=2))
-if (summary.get("passedTests", 0) < 7 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
+if (summary.get("passedTests", 0) < 8 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
     sys.exit("Expected all native media tests to execute and pass")
 PY

@@ -6,7 +6,8 @@ import XCTest
 
 final class FormatChangeTests: XCTestCase {
     private func sample(
-        width: Int, height: Int, format: OSType, matrix: CFString, time: Int64 = 0
+        width: Int, height: Int, format: OSType, matrix: CFString, time: Int64 = 0,
+        configure: ((CVPixelBuffer) -> Void)? = nil
     ) throws -> CMSampleBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(nil, width, height, format, nil, &buffer)
@@ -30,6 +31,7 @@ final class FormatChangeTests: XCTestCase {
                                     count: chromaStride * CVPixelBufferGetHeightOfPlane(image, 1))
         }
         CVBufferSetAttachment(image, kCVImageBufferYCbCrMatrixKey, matrix, .shouldPropagate)
+        configure?(image)
         return try XCTUnwrap(LensBridgeMediaSample.makeNV12(imageBuffer: image, timestampNanoseconds: time))
     }
 
@@ -53,6 +55,46 @@ final class FormatChangeTests: XCTestCase {
                                index == otherIndex, "description \(index), image \(otherIndex)")
             }
         }
+    }
+
+    func testDisplayGeometryFollowsCleanApertureAndPixelAspectOnSourceChange() throws {
+        let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        let cropped = try sample(width: 32, height: 24, format: format, matrix: matrix) { image in
+            let aperture = [
+                kCVImageBufferCleanApertureWidthKey as String: 24,
+                kCVImageBufferCleanApertureHeightKey as String: 16,
+                kCVImageBufferCleanApertureHorizontalOffsetKey as String: 0,
+                kCVImageBufferCleanApertureVerticalOffsetKey as String: 0,
+            ] as CFDictionary
+            let aspect = [
+                kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String: 2,
+                kCVImageBufferPixelAspectRatioVerticalSpacingKey as String: 1,
+            ] as CFDictionary
+            CVBufferSetAttachment(image, kCVImageBufferCleanApertureKey, aperture, .shouldPropagate)
+            CVBufferSetAttachment(image, kCVImageBufferPixelAspectRatioKey, aspect, .shouldPropagate)
+        }
+        let full = try sample(width: 32, height: 24, format: format, matrix: matrix, time: 33_333_333)
+
+        func assertGeometry(_ sample: CMSampleBuffer, aperture: CGRect, displayAspect: CGFloat) throws {
+            let description = try XCTUnwrap(CMSampleBufferGetFormatDescription(sample))
+            let encoded = CMVideoFormatDescriptionGetDimensions(description)
+            XCTAssertEqual(encoded.width, 32)
+            XCTAssertEqual(encoded.height, 24)
+            XCTAssertEqual(CMVideoFormatDescriptionGetCleanAperture(description, originIsAtTopLeft: true), aperture)
+            let visible = CMVideoFormatDescriptionGetPresentationDimensions(
+                description, usePixelAspectRatio: false, useCleanAperture: true)
+            XCTAssertEqual(visible, aperture.size)
+            let display = CMVideoFormatDescriptionGetPresentationDimensions(
+                description, usePixelAspectRatio: true, useCleanAperture: true)
+            XCTAssertGreaterThan(display.height, 0)
+            XCTAssertEqual(display.width / display.height, displayAspect, accuracy: 0.0001)
+        }
+
+        let inset = CGRect(x: 4, y: 4, width: 24, height: 16)
+        try assertGeometry(cropped, aperture: inset, displayAspect: 3)
+        try assertGeometry(full, aperture: CGRect(x: 0, y: 0, width: 32, height: 24), displayAspect: 4.0 / 3.0)
+        try assertGeometry(cropped, aperture: inset, displayAspect: 3)
     }
 
     func testNativeReadbackChangesBlackAndWhiteLevelsWhenTheSourceRangeChanges() throws {
