@@ -1,0 +1,19 @@
+name: iPhone media sample
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  core-media:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify repository files
+        run: shasum -a 256 --check SHA256SUMS
+      - name: Run native tests on iPhone Simulator
+        run: bash test-simulator.sh

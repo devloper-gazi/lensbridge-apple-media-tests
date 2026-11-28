@@ -1,0 +1,8 @@
+LensBridge media sample component
+Copyright 2026 LensBridge contributors. All rights reserved.
+
+Permission is granted to view this component and to reproduce and run its
+included tests for evaluation. Other rights are reserved, subject to applicable
+law and the permissions granted by GitHub's Terms of Service. This notice
+covers only the materials in this repository. Apple frameworks are subject
+to their respective terms.
