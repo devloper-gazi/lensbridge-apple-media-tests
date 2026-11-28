@@ -31,6 +31,13 @@ public enum LensBridgeMediaSample {
     /// all consumers release the sample. Returns nil for an incompatible buffer or a
     /// Core Media creation error.
     public static func makeNV12(imageBuffer: CVPixelBuffer, timestampNanoseconds: Int64) -> CMSampleBuffer? {
+        makeNV12(imageBuffer: imageBuffer, timestampNanoseconds: timestampNanoseconds, reusingIfCompatible: nil)
+    }
+
+    /// A camera consumer may supply the previous sample's format description.
+    /// Core Media checks the new image and its format attachments before reuse.
+    public static func makeNV12(imageBuffer: CVPixelBuffer, timestampNanoseconds: Int64,
+                                reusingIfCompatible previous: CMVideoFormatDescription?) -> CMSampleBuffer? {
         let format = CVPixelBufferGetPixelFormatType(imageBuffer)
         let width = CVPixelBufferGetWidth(imageBuffer)
         let height = CVPixelBufferGetHeight(imageBuffer)
@@ -47,10 +54,16 @@ public enum LensBridgeMediaSample {
               CVPixelBufferGetHeightOfPlane(imageBuffer, 1) == chromaHeight,
               CVPixelBufferGetBytesPerRowOfPlane(imageBuffer, 1) / 2 >= chromaWidth else { return nil }
 
-        var description: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &description
-        ) == noErr, let description else { return nil }
+        let description: CMVideoFormatDescription
+        if let previous, CMVideoFormatDescriptionMatchesImageBuffer(previous, imageBuffer: imageBuffer) {
+            description = previous
+        } else {
+            var created: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &created
+            ) == noErr, let created else { return nil }
+            description = created
+        }
 
         var timing = CMSampleTimingInfo(
             duration: .invalid,

@@ -110,8 +110,8 @@ import json, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text())
 print(json.dumps(summary, indent=2))
-if summary.get("passedTests") != 10 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0:
-    sys.exit("Expected all ten media tests to pass on the iPhone simulator")
+if summary.get("passedTests") != 11 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0:
+    sys.exit("Expected all eleven media tests to pass on the iPhone simulator")
 PY
 if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
     name=LensBridgeMediaSampleTests

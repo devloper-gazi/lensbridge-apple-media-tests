@@ -57,6 +57,25 @@ final class FormatChangeTests: XCTestCase {
         }
     }
 
+    func testCameraCanReuseDescriptionUntilColourFormatChanges() throws {
+        let video = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let bt709 = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        let first = try sample(width: 32, height: 16, format: video, matrix: bt709)
+        let previous = try XCTUnwrap(CMSampleBufferGetFormatDescription(first))
+        let same = try sample(width: 32, height: 16, format: video, matrix: bt709)
+        let different = try sample(width: 32, height: 16, format: video, matrix: kCVImageBufferYCbCrMatrix_ITU_R_601_4)
+        for (original, matches) in [(same, true), (different, false)] {
+            let image = try XCTUnwrap(CMSampleBufferGetImageBuffer(original))
+            let sample = try XCTUnwrap(LensBridgeMediaSample.makeNV12(
+                imageBuffer: image, timestampNanoseconds: 19, reusingIfCompatible: previous))
+            let description = try XCTUnwrap(CMSampleBufferGetFormatDescription(sample))
+            XCTAssertEqual(description === previous, matches)
+            XCTAssertTrue(CMVideoFormatDescriptionMatchesImageBuffer(description, imageBuffer: image))
+            XCTAssertTrue(CMSampleBufferGetImageBuffer(sample) === image)
+            XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(sample), CMTime(value: 19, timescale: 1_000_000_000))
+        }
+    }
+
     func testDisplayGeometryFollowsCleanApertureAndPixelAspectOnSourceChange() throws {
         let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
