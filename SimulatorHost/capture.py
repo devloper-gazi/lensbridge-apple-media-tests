@@ -12,6 +12,7 @@ import time
 from uuid import UUID
 
 BUNDLE = "dev.lensbridge.media.displaytests"
+CAMERA_CLIENT = "dev.lensbridge.tests.ordinarycamera"
 QUEUE = Path("Documents/MediaDisplayCheck")
 MAX_PNG_BYTES = 32 * 1024 * 1024
 MAX_INVENTORY_BYTES = 64 * 1024
@@ -40,8 +41,8 @@ def request_at(queue, marker="request.txt"):
         return None
 
 
-def container_for(device):
-    result = subprocess.run(["xcrun", "simctl", "get_app_container", device, BUNDLE, "data"],
+def container_for(device, bundle=BUNDLE):
+    result = subprocess.run(["xcrun", "simctl", "get_app_container", device, bundle, "data"],
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=6)
     if result.returncode:
         return None
@@ -150,6 +151,30 @@ def confirm(device, container, before, probe, temp):
             "beforeEndNs": before.end_ns, "probeStartNs": probe_start,
             "probeEndNs": probe_end, "afterStartNs": after_start, "inventory": inventory,
         }
+        if request_at(queue, "foreground-client.txt") == token:
+            # Both screenshots above belong to the display app. On iPhone an ordinary
+            # capture client becomes the foreground app while it queries its own inputs.
+            stage = "foreground-camera-client"
+            camera_data = container_for(device, CAMERA_CLIENT)
+            if camera_data is None:
+                raise ValueError("Missing installed camera client")
+            client_report = camera_data / "Documents" / "camera-report.json"
+            try:
+                subprocess.run(["xcrun", "simctl", "launch", "--terminate-running-process", device,
+                                CAMERA_CLIENT, "-cameraRequest", token], check=True, timeout=15)
+                deadline = time.monotonic() + 25
+                while time.monotonic() < deadline:
+                    if client_report.is_file() and client_report.stat().st_size <= MAX_INVENTORY_BYTES:
+                        record = json.loads(client_report.read_text(encoding="utf-8"))
+                        if record.get("request") == token:
+                            report["foregroundCameraClient"] = record
+                            print("ForegroundCameraClient", json.dumps(record), flush=True)
+                            break
+                    time.sleep(0.1)
+                else:
+                    raise ValueError("Camera client did not finish the current request")
+            finally:
+                subprocess.run(["xcrun", "simctl", "launch", device, BUNDLE], check=True, timeout=15)
         stage = "publish-confirmation"
         report_bytes = json.dumps(report, allow_nan=False, separators=(",", ":")).encode("utf-8")
         if not publish(after, data, held):

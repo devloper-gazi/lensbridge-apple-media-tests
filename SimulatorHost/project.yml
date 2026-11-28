@@ -12,6 +12,27 @@ settings:
     SUPPORTED_PLATFORMS: iphonesimulator
     TARGETED_DEVICE_FAMILY: "1"
 targets:
+  CameraClient:
+    type: application
+    platform: iOS
+    sources: [CameraClient.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.lensbridge.tests.ordinarycamera
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "Check which video inputs the simulator provides to this test app."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  CameraPermissionTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CameraPermissionTests.swift]
+    dependencies:
+      - target: CameraClient
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.lensbridge.tests.ordinarycamera.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: CameraClient
   DisplayTestHost:
     type: application
     platform: iOS
@@ -37,6 +58,12 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DisplayTestHost.app/DisplayTestHost"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
+  CameraClient:
+    build:
+      targets:
+        CameraClient: all
+    test:
+      targets: [CameraPermissionTests]
   DisplayTestHost:
     build:
       targets:

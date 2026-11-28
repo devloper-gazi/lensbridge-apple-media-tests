@@ -142,11 +142,14 @@ final class MovingSourceTests: XCTestCase {
             let recordURL = folder.appendingPathComponent(id + ".discovery.json")
             let secondURL = folder.appendingPathComponent(id + ".after.png")
             let errorURL = folder.appendingPathComponent(id + ".discovery-error.txt")
+            let clientRequest = folder.appendingPathComponent("foreground-client.txt")
+            let checkClient = stage == "source-7" || stage == "source-13"
+            if checkClient { try Data(id.utf8).write(to: clientRequest, options: .atomic) }
             try Data(id.utf8).write(to: request, options: .atomic)
             defer {
-                for url in [screenRequest, request, recordURL, secondURL, errorURL] { try? fm.removeItem(at: url) }
+                for url in [screenRequest, request, recordURL, secondURL, errorURL, clientRequest] { try? fm.removeItem(at: url) }
             }
-            let deadline = ProcessInfo.processInfo.systemUptime + 45
+            let deadline = ProcessInfo.processInfo.systemUptime + (checkClient ? 80 : 45)
             while !fm.fileExists(atPath: recordURL.path) && ProcessInfo.processInfo.systemUptime < deadline {
                 if let message = try? String(contentsOf: errorURL, encoding: .utf8) {
                     throw NSError(domain: "SimulatorCameraDiscovery", code: 1,
@@ -157,6 +160,30 @@ final class MovingSourceTests: XCTestCase {
             let data = try Data(contentsOf: recordURL)
             let record = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             XCTAssertEqual(record["requestId"] as? String, id)
+            if checkClient {
+                let client = try XCTUnwrap(record["foregroundCameraClient"] as? [String: Any])
+                XCTAssertEqual(client["request"] as? String, id)
+                XCTAssertEqual(client["bundle"] as? String, "dev.lensbridge.tests.ordinarycamera")
+                XCTAssertEqual(client["foregroundBefore"] as? Bool, true)
+                XCTAssertEqual(client["foregroundAfter"] as? Bool, true)
+                XCTAssertNotEqual(try XCTUnwrap(client["pid"] as? Int), Int(ProcessInfo.processInfo.processIdentifier))
+                let permission = try XCTUnwrap(client["authorizationAfter"] as? String)
+                let devices = try XCTUnwrap(client["defaults"] as? [String: [String: Any]])
+                for key in ["front", "back", "video"] {
+                    let value = try XCTUnwrap(devices[key])
+                    let outcome = try XCTUnwrap(value["outcome"] as? String)
+                    let frames = try XCTUnwrap(value["frames"] as? Int)
+                    if value["device"] is NSNull {
+                        XCTAssertEqual(outcome, "noDevice")
+                        XCTAssertEqual(value["startRunningCalled"] as? Bool, false)
+                        XCTAssertEqual(frames, 0)
+                    } else if permission == "authorized" {
+                        XCTAssertNotEqual(outcome, "permissionUnavailable")
+                        XCTAssertNotEqual(outcome, "noDevice")
+                    }
+                    print("ForegroundCameraClient stage=\(stage) permission=\(permission) input=\(key) outcome=\(outcome) frames=\(frames)")
+                }
+            }
             let second = try Data(contentsOf: secondURL)
             func sha(_ bytes: Data) -> String {
                 SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
