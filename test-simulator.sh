@@ -47,3 +47,11 @@ print(json.dumps(summary, indent=2))
 if (summary.get("passedTests", 0) < 8 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
     sys.exit("Expected all native media tests to execute and pass")
 PY
+if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
+    name=LensBridgeMediaSampleTests
+    product="$work/DerivedData/Build/Products/Debug-iphonesimulator/$name.xctest/$name"
+    xcrun vtool -show-build "$product" | grep -E 'platform[[:space:]]+IOSSIMULATOR'
+    mkdir -p "$MEDIA_SAMPLE_ARTIFACT_DIR"
+    cp "$product" "$MEDIA_SAMPLE_ARTIFACT_DIR/$name"
+    (cd "$MEDIA_SAMPLE_ARTIFACT_DIR" && shasum -a 256 "$name" > SHA256SUMS)
+fi

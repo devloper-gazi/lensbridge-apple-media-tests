@@ -16,4 +16,15 @@ jobs:
       - name: Verify repository files
         run: shasum -a 256 --check SHA256SUMS
       - name: Run native tests on iPhone Simulator
+        env:
+          MEDIA_SAMPLE_ARTIFACT_DIR: ${{ runner.temp }}/media-sample-simulator-product
         run: bash test-simulator.sh
+      - name: Keep tested simulator binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-simulator-media-sample
+          path: |
+            ${{ runner.temp }}/media-sample-simulator-product/LensBridgeMediaSampleTests
+            ${{ runner.temp }}/media-sample-simulator-product/SHA256SUMS
+          retention-days: 3
+          if-no-files-found: error

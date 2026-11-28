@@ -69,11 +69,20 @@ final class MovingSourceTests: XCTestCase {
                 let darkest = try XCTUnwrap(greens.min())
                 XCTAssertGreaterThan(brightest - darkest, 45, "Marker contrast at tick \(tick)")
                 let expectedColumn = watchingBack ? width - 1 - tick % width : tick % width
-                XCTAssertEqual(greens.firstIndex(of: brightest), expectedColumn, "Marker column at tick \(tick)")
+                let measuredColumn = try XCTUnwrap(greens.firstIndex(of: brightest))
+                XCTAssertEqual(measuredColumn, expectedColumn, "Marker column at tick \(tick)")
                 XCTAssertTrue(offsets.allSatisfy { offset in
                     let redMinusBlue = Int(rgba[offset]) - Int(rgba[offset + 2])
                     return watchingBack ? redMinusBlue < -45 : redMinusBlue > 45
                 }, "Source colour at tick \(tick)")
+                if [0, 19, 20, 39, 40, 59].contains(tick) {
+                    let marker = offsets[measuredColumn]
+                    let redMinusBlue = Int(rgba[marker]) - Int(rgba[marker + 2])
+                    let observedChannel = redMinusBlue > 45 ? "FRONT" : (redMinusBlue < -45 ? "BACK" : "UNKNOWN")
+                    let selectedChannel = watchingBack ? "BACK" : "FRONT"
+                    print("FrameReadback tick=\(tick) selected=\(selectedChannel) observed=\(observedChannel) "
+                          + "pts=\(pts.value)/\(pts.timescale) column=\(measuredColumn) redMinusBlue=\(redMinusBlue)")
+                }
             }
         }
     }
