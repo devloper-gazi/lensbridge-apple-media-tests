@@ -3,6 +3,25 @@ import CoreVideo
 
 /// Core Media samples for host-provided NV12 images.
 public enum LensBridgeMediaSample {
+    /// Marks one ready NV12 video sample for immediate presentation on a display layer.
+    /// Call before handing the sample to the renderer. This changes its presentation
+    /// attachment while preserving the media timestamp and the underlying image.
+    @discardableResult
+    public static func requestImmediateDisplay(of sample: CMSampleBuffer) -> Bool {
+        guard CMSampleBufferIsValid(sample), CMSampleBufferDataIsReady(sample),
+              CMSampleBufferGetNumSamples(sample) == 1,
+              let image = CMSampleBufferGetImageBuffer(sample) else { return false }
+        let format = CVPixelBufferGetPixelFormatType(image)
+        guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+                format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+              let entries = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+              CFArrayGetCount(entries) == 1, let entry = CFArrayGetValueAtIndex(entries, 0) else { return false }
+        let dictionary = Unmanaged<CFMutableDictionary>.fromOpaque(entry).takeUnretainedValue()
+        CFDictionarySetValue(dictionary, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                             Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        return true
+    }
+
     /// Wraps a populated 420v or 420f image in a ready sample without copying the pixels.
     /// The presentation timestamp uses the caller's media clock in nanoseconds. It can
     /// start at any value. Duration and decode time are unspecified.

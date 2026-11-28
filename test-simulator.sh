@@ -39,13 +39,17 @@ xcrun simctl bootstatus "$simulator" -b
 xcodebuild test -scheme LensBridgeMediaSample -destination "platform=iOS Simulator,id=$simulator" \
     -derivedDataPath "$work/DerivedData" -parallel-testing-enabled NO -resultBundlePath "$work/tests.xcresult"
 xcrun xcresulttool get test-results summary --path "$work/tests.xcresult" > "$work/summary.json"
-python3 - "$work/summary.json" <<'PY'
+python3 - "$work/summary.json" "$work/runtimes.json" "$runtime" <<'PY'
 import json, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text())
 print(json.dumps(summary, indent=2))
-if (summary.get("passedTests", 0) < 8 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0):
-    sys.exit("Expected all native media tests to execute and pass")
+runtime = next(r for r in json.loads(Path(sys.argv[2]).read_text())["runtimes"] if r["identifier"] == sys.argv[3])
+version = tuple(int(n) for n in runtime["version"].split(".")[:2])
+expected_skips = int(version < (17, 4))
+if (summary.get("passedTests", 0) < 10 - expected_skips or summary.get("failedTests") != 0
+        or summary.get("skippedTests") != expected_skips):
+    sys.exit("Unexpected native media test results for " + runtime["name"])
 PY
 if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
     name=LensBridgeMediaSampleTests

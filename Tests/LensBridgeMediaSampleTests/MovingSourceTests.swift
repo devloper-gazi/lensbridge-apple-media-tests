@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -12,7 +13,8 @@ final class MovingSourceTests: XCTestCase {
     private func makeSample(_ source: Source, frame: Int, pts: Int64) throws -> CMSampleBuffer {
         var storage: CVPixelBuffer?
         let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let allocation = CVPixelBufferCreate(nil, width, height, format, nil, &storage)
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]] as CFDictionary
+        let allocation = CVPixelBufferCreate(nil, width, height, format, attributes, &storage)
         XCTAssertEqual(allocation, kCVReturnSuccess)
         let image = try XCTUnwrap(storage)
         let lock = CVPixelBufferLockBaseAddress(image, [])
@@ -39,6 +41,92 @@ final class MovingSourceTests: XCTestCase {
         }
         CVBufferSetAttachment(image, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         return try XCTUnwrap(LensBridgeMediaSample.makeNV12(imageBuffer: image, timestampNanoseconds: pts))
+    }
+
+    func testImmediateDisplayPreservesTimeAndOnlyChangesTheChosenValidSample() throws {
+        let front = try makeSample(.front, frame: 3, pts: 91_000_000_000)
+        let back = try makeSample(.back, frame: 5, pts: 12)
+        func immediate(_ sample: CMSampleBuffer) -> Bool {
+            guard let entries = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [NSDictionary]
+            else { return false }
+            return entries.first?[kCMSampleAttachmentKey_DisplayImmediately] as? Bool == true
+        }
+        XCTAssertFalse(immediate(front))
+        let image = try XCTUnwrap(CMSampleBufferGetImageBuffer(front))
+        XCTAssertTrue(LensBridgeMediaSample.requestImmediateDisplay(of: front))
+        XCTAssertTrue(immediate(front))
+        XCTAssertFalse(immediate(back))
+        XCTAssertTrue(CMSampleBufferGetImageBuffer(front) === image)
+        XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(front), CMTime(value: 91_000_000_000, timescale: 1_000_000_000))
+        CMSampleBufferInvalidate(front)
+        XCTAssertFalse(LensBridgeMediaSample.requestImmediateDisplay(of: front))
+        XCTAssertTrue(LensBridgeMediaSample.requestImmediateDisplay(of: back))
+    }
+
+    @MainActor func testNativeRendererDisplaysEachSelectedSourceAndClearsOnStop() async throws {
+        guard #available(iOS 17.4, macOS 14.4, *) else {
+            throw XCTSkip("Displayed pixel buffer readback requires iOS 17.4 or newer")
+        }
+        let layer = AVSampleBufferDisplayLayer()
+        let renderer = layer.sampleBufferRenderer
+        let clock = AVSampleBufferRenderSynchronizer()
+        clock.addRenderer(renderer)
+        clock.setRate(1, time: .zero)
+        let context = CIContext()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+
+        func clear() async {
+            let flushed = expectation(description: "The native video renderer completed its flush")
+            renderer.flush(removingDisplayedImage: true) { flushed.fulfill() }
+            await fulfillment(of: [flushed], timeout: 6)
+            XCTAssertNil(renderer.displayedPixelBuffer())
+        }
+
+        func observe(_ source: Source, tick: Int) async throws {
+            // Each source has its own clock, both far in the future of the synchronizer.
+            let start: Int64 = source == .front ? 900_000_000_000 : 450_000_000_000
+            let sample = try makeSample(source, frame: tick, pts: start + Int64(tick) * 33_333_333)
+            XCTAssertTrue(LensBridgeMediaSample.requestImmediateDisplay(of: sample))
+            renderer.enqueue(sample)
+            let expected = source == .front ? tick % width : width - 1 - tick % width
+            let end = ProcessInfo.processInfo.systemUptime + 5
+            repeat {
+                if renderer.status == .failed {
+                    throw renderer.error ?? NSError(domain: "NativeSampleRenderer", code: 1)
+                }
+                if let displayed = renderer.displayedPixelBuffer() {
+                    let image = CIImage(cvPixelBuffer: displayed)
+                    XCTAssertEqual(Int(image.extent.width), width)
+                    var row = [UInt8](repeating: 0, count: width * 4)
+                    try row.withUnsafeMutableBytes { output in
+                        context.render(image, toBitmap: try XCTUnwrap(output.baseAddress), rowBytes: width * 4,
+                                       bounds: CGRect(x: 0, y: height / 2, width: width, height: 1),
+                                       format: .RGBA8, colorSpace: space)
+                    }
+                    let green = (0..<width).map { Int(row[$0 * 4 + 1]) }
+                    let column = try XCTUnwrap(green.indices.max(by: { green[$0] < green[$1] }))
+                    let colour = Int(row[column * 4]) - Int(row[column * 4 + 2])
+                    let matches = source == .front ? colour > 45 : colour < -45
+                    XCTAssertTrue(matches, "Displayed the other source after the renderer was cleared")
+                    if matches && column == expected && green[column] - (green.min() ?? 0) > 45 {
+                        print("NativeDisplay tick=\(tick) observed=\(colour > 45 ? "FRONT" : "BACK") column=\(column) redMinusBlue=\(colour)")
+                        return
+                    }
+                }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            } while ProcessInfo.processInfo.systemUptime < end
+            XCTFail("No displayed marker at column \(expected) for tick \(tick)")
+        }
+        try await observe(.front, tick: 2)
+        try await observe(.front, tick: 7)
+        await clear()
+        try await observe(.back, tick: 10)
+        try await observe(.back, tick: 13)
+        await clear()
+        try await observe(.front, tick: 17)
+        await clear()
+        print("NativeDisplay stop clear completed")
+        withExtendedLifetime(layer) {}
     }
 
     func testConsumerRendersMovingFrontBackFrontWithoutReplayingThePreviousFrontFrame() throws {
