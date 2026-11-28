@@ -64,6 +64,42 @@ final class NV12Tests: XCTestCase {
         }
     }
 
+    func testInvalidatingOneOfTwoSimultaneousSamplesPreservesTheOtherImage() throws {
+        func sample(luma: UInt8) throws -> CMSampleBuffer {
+            let image = try makeImage(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            let status = CVPixelBufferLockBaseAddress(image, [])
+            guard status == kCVReturnSuccess else { throw NSError(domain: "CVPixelBuffer", code: Int(status)) }
+            do {
+                defer { CVPixelBufferUnlockBaseAddress(image, []) }
+                let plane = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(image, 0))
+                plane.storeBytes(of: luma, as: UInt8.self)
+            }
+            return try XCTUnwrap(LensBridgeMediaSample.makeNV12(imageBuffer: image, timestampNanoseconds: 42))
+        }
+
+        func firstLuma(_ sample: CMSampleBuffer) throws -> UInt8 {
+            let image = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+            let status = CVPixelBufferLockBaseAddress(image, .readOnly)
+            guard status == kCVReturnSuccess else { throw NSError(domain: "CVPixelBuffer", code: Int(status)) }
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            return try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(image, 0)).load(as: UInt8.self)
+        }
+
+        let front = try sample(luma: 61)
+        let back = try sample(luma: 187)
+        XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(front), CMSampleBufferGetPresentationTimeStamp(back))
+        XCTAssertEqual(try firstLuma(front), 61)
+        XCTAssertEqual(try firstLuma(back), 187)
+        XCTAssertEqual(CMSampleBufferInvalidate(front), noErr)
+        XCTAssertFalse(CMSampleBufferIsValid(front))
+        let replacement = try sample(luma: 209)
+        XCTAssertTrue(CMSampleBufferIsValid(back))
+        XCTAssertTrue(CMSampleBufferIsValid(replacement))
+        XCTAssertFalse(CMSampleBufferIsValid(front))
+        XCTAssertEqual(try firstLuma(back), 187)
+        XCTAssertEqual(try firstLuma(replacement), 209)
+    }
+
     func testBGRARejected() throws {
         let image = try makeImage(kCVPixelFormatType_32BGRA)
         XCTAssertNil(LensBridgeMediaSample.makeNV12(imageBuffer: image, timestampNanoseconds: 0))
