@@ -1,6 +1,7 @@
 import AVFoundation
 #if os(iOS)
 import UIKit
+import CryptoKit
 #endif
 import CoreImage
 import CoreMedia
@@ -94,18 +95,21 @@ final class MovingSourceTests: XCTestCase {
             .appendingPathComponent("MediaDisplayCheck")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
 
+        let screenRequest = folder.appendingPathComponent("request.txt")
+        defer { try? fm.removeItem(at: screenRequest) }
+        var deliveredRequest = ""
         func screenshot() async throws -> Data {
             let id = UUID().uuidString
-            let request = folder.appendingPathComponent("request.txt")
             let result = folder.appendingPathComponent(id + ".png")
-            try Data(id.utf8).write(to: request, options: .atomic)
-            defer {
-                try? fm.removeItem(at: request)
-                try? fm.removeItem(at: result)
-            }
+            try Data(id.utf8).write(to: screenRequest, options: .atomic)
+            defer { try? fm.removeItem(at: result) }
             let end = ProcessInfo.processInfo.systemUptime + 18
             repeat {
-                if fm.fileExists(atPath: result.path) { return try Data(contentsOf: result) }
+                if fm.fileExists(atPath: result.path) {
+                    let data = try Data(contentsOf: result)
+                    deliveredRequest = id
+                    return data
+                }
                 try await Task.sleep(nanoseconds: 80_000_000)
             } while ProcessInfo.processInfo.systemUptime < end
             throw NSError(domain: "SimulatorScreen", code: 1,
@@ -132,6 +136,67 @@ final class MovingSourceTests: XCTestCase {
             return row
         }
 
+        func confirm(_ image: Data, stage: String, matches: ([UInt8]) -> Bool) async throws {
+            let id = deliveredRequest
+            let request = folder.appendingPathComponent("confirm.txt")
+            let recordURL = folder.appendingPathComponent(id + ".discovery.json")
+            let secondURL = folder.appendingPathComponent(id + ".after.png")
+            let errorURL = folder.appendingPathComponent(id + ".discovery-error.txt")
+            try Data(id.utf8).write(to: request, options: .atomic)
+            defer {
+                for url in [screenRequest, request, recordURL, secondURL, errorURL] { try? fm.removeItem(at: url) }
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 45
+            while !fm.fileExists(atPath: recordURL.path) && ProcessInfo.processInfo.systemUptime < deadline {
+                if let message = try? String(contentsOf: errorURL, encoding: .utf8) {
+                    throw NSError(domain: "SimulatorCameraDiscovery", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: message])
+                }
+                try await Task.sleep(nanoseconds: 80_000_000)
+            }
+            let data = try Data(contentsOf: recordURL)
+            let record = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(record["requestId"] as? String, id)
+            let second = try Data(contentsOf: secondURL)
+            func sha(_ bytes: Data) -> String {
+                SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            }
+            XCTAssertEqual(record["beforeSHA256"] as? String, sha(image))
+            XCTAssertEqual(record["afterSHA256"] as? String, sha(second))
+            let times = try ["beforeEndNs", "probeStartNs", "probeEndNs", "afterStartNs"].map {
+                try XCTUnwrap(record[$0] as? NSNumber).int64Value
+            }
+            XCTAssertTrue(times[0] <= times[1] && times[1] < times[2] && times[2] <= times[3])
+            attach(image, name: stage)
+            attach(second, name: "after-discovery-" + stage)
+            let report = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            report.name = "discovery-" + stage
+            report.lifetime = .keepAlways
+            add(report)
+            let row = try middleRow(second)
+            XCTAssertTrue(matches(row), "The visible sample changed while the separate camera query ran: " + stage)
+            let inventory = try XCTUnwrap(record["inventory"] as? [String: Any])
+            let defaults = try XCTUnwrap(inventory["defaults"] as? [String: Any])
+            for key in ["front", "back", "video"] { XCTAssertNotNil(defaults[key]) }
+            let count = try XCTUnwrap(inventory["deviceCount"] as? Int)
+            let named = try XCTUnwrap(inventory["lensBridgeNamedDeviceFound"] as? Bool)
+            let pid = try XCTUnwrap(inventory["pid"] as? Int)
+            XCTAssertNotEqual(pid, Int(ProcessInfo.processInfo.processIdentifier))
+            XCTAssertEqual(inventory["permissionRequested"] as? Bool, false)
+            XCTAssertEqual(inventory["captureSessionStarted"] as? Bool, false)
+            print("CameraDiscovery stage=\(stage) devices=\(count) lensBridgeNamed=\(named) front=\(defaults["front"] is NSNull ? "none" : "present") back=\(defaults["back"] is NSNull ? "none" : "present")")
+        }
+
+        func brightest(_ row: [UInt8]) -> Int {
+            row.indices.filter { $0 % 4 != 3 }.map { Int(row[$0]) }.max() ?? 255
+        }
+
+        func marker(_ row: [UInt8]) -> (column: Int, colour: Int, contrast: Int) {
+            let green = (0..<width).map { Int(row[$0 * 4 + 1]) }
+            let column = green.indices.max(by: { green[$0] < green[$1] }) ?? 0
+            return (column, Int(row[column * 4]) - Int(row[column * 4 + 2]), green[column] - (green.min() ?? 0))
+        }
+
         func clear(_ stage: String) async throws {
             if #available(iOS 17, *) {
                 await layer.sampleBufferRenderer.flush(removingDisplayedImage: true)
@@ -143,11 +208,11 @@ final class MovingSourceTests: XCTestCase {
             repeat {
                 let shot = try await screenshot()
                 let row = try middleRow(shot)
-                let brightest = row.indices.filter { $0 % 4 != 3 }.map { Int(row[$0]) }.max() ?? 255
-                blackScreens = brightest <= 16 ? blackScreens + 1 : 0
+                let maximum = brightest(row)
+                blackScreens = maximum <= 16 ? blackScreens + 1 : 0
                 if blackScreens == 2 {
-                    attach(shot, name: stage)
-                    print("NativeDisplay clear=\(stage) maxRGB=\(brightest) consecutiveBlackScreens=2")
+                    try await confirm(shot, stage: stage) { brightest($0) <= 16 }
+                    print("NativeDisplay clear=\(stage) maxRGB=\(maximum) consecutiveBlackScreens=2")
                     return
                 }
             } while ProcessInfo.processInfo.systemUptime < end
@@ -168,10 +233,7 @@ final class MovingSourceTests: XCTestCase {
                 let shot = try await screenshot()
                 last = shot
                 let row = try middleRow(shot)
-                let green = (0..<width).map { Int(row[$0 * 4 + 1]) }
-                let column = try XCTUnwrap(green.indices.max(by: { green[$0] < green[$1] }))
-                let colour = Int(row[column * 4]) - Int(row[column * 4 + 2])
-                let contrast = green[column] - (green.min() ?? 0)
+                let (column, colour, contrast) = marker(row)
                 diagnostic = "column=\(column) redMinusBlue=\(colour) contrast=\(contrast)"
                 if (source == .front && colour < -45) || (source == .back && colour > 45) {
                     attach(shot, name: "wrong-source-\(tick)")
@@ -179,7 +241,11 @@ final class MovingSourceTests: XCTestCase {
                     return
                 }
                 if abs(colour) > 45 && column == expected && contrast > 45 {
-                    attach(shot, name: "source-\(tick)")
+                    try await confirm(shot, stage: "source-\(tick)") { nextRow in
+                        let next = marker(nextRow)
+                        let selected = source == .front ? next.colour > 45 : next.colour < -45
+                        return selected && next.column == expected && next.contrast > 45
+                    }
                     print("NativeDisplay tick=\(tick) observed=\(colour > 45 ? "FRONT" : "BACK") \(diagnostic)")
                     return
                 }

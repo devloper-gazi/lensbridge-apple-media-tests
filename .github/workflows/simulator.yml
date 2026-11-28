@@ -28,5 +28,6 @@ jobs:
             ${{ runner.temp }}/media-sample-simulator-product/LensBridgeMediaSampleTests
             ${{ runner.temp }}/media-sample-simulator-product/SHA256SUMS
             ${{ runner.temp }}/media-sample-simulator-product/display/
+            ${{ runner.temp }}/media-sample-simulator-product/discovery-before.json
           retention-days: 3
           if-no-files-found: error

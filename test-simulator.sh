@@ -58,7 +58,15 @@ runtime=$(sed -n '1p' "$work/device")
 device=$(sed -n '2p' "$work/device")
 simulator=$(xcrun simctl create "LensBridge media test $$" "$device" "$runtime")
 xcrun simctl bootstatus "$simulator" -b
-python3 "$root/SimulatorHost/capture.py" "$simulator" > "$work/capture.log" 2>&1 &
+probe="$work/camera-probe"
+bash "$root/SimulatorHost/probe-camera.sh" "$probe"
+xcrun simctl spawn "$simulator" "$probe" > "$work/discovery-before.json"
+python3 -m json.tool "$work/discovery-before.json"
+if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
+    mkdir -p "$MEDIA_SAMPLE_ARTIFACT_DIR"
+    cp "$work/discovery-before.json" "$MEDIA_SAMPLE_ARTIFACT_DIR/"
+fi
+python3 "$root/SimulatorHost/capture.py" "$simulator" "$probe" > "$work/capture.log" 2>&1 &
 capture_pid=$!
 rc=0
 xcodebuild test -project "$project/DisplayTestHost.xcodeproj" -scheme DisplayTestHost \
