@@ -58,6 +58,13 @@ PY
 runtime=$(sed -n '1p' "$work/device")
 device=$(sed -n '2p' "$work/device")
 simulator=$(xcrun simctl create "LensBridge media test $$" "$device" "$runtime")
+if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
+    mkdir -p "$MEDIA_SAMPLE_ARTIFACT_DIR"
+    {
+        xcodebuild -version
+        printf 'SDK %s\nRuntime %s\nModel %s\nSimulator %s\n' "$sdk" "$runtime" "$device" "$simulator"
+    } > "$MEDIA_SAMPLE_ARTIFACT_DIR/environment.txt"
+fi
 xcrun simctl bootstatus "$simulator" -b
 client=dev.lensbridge.tests.ordinarycamera
 destination="platform=iOS Simulator,id=$simulator"
@@ -95,6 +102,9 @@ if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" && -d "$work/tests.xcresult" ]]; then
 fi
 if (( rc != 0 )); then exit "$rc"; fi
 xcrun xcresulttool get test-results summary --path "$work/tests.xcresult" > "$work/summary.json"
+if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
+    cp "$work/summary.json" "$MEDIA_SAMPLE_ARTIFACT_DIR/"
+fi
 python3 - "$work/summary.json" <<'PY'
 import json, sys
 from pathlib import Path

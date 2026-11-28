@@ -1,13 +1,21 @@
 name: iPhone media sample
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS image for the iPhone 13 simulator
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
   push:
     branches: [main]
 permissions:
   contents: read
 jobs:
   core-media:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -30,5 +38,7 @@ jobs:
             ${{ runner.temp }}/media-sample-simulator-product/display/
             ${{ runner.temp }}/media-sample-simulator-product/discovery-before.json
             ${{ runner.temp }}/media-sample-simulator-product/foreground-camera-baseline.json
+            ${{ runner.temp }}/media-sample-simulator-product/environment.txt
+            ${{ runner.temp }}/media-sample-simulator-product/summary.json
           retention-days: 3
           if-no-files-found: error
