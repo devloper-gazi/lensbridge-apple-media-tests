@@ -19,12 +19,14 @@ jobs:
         env:
           MEDIA_SAMPLE_ARTIFACT_DIR: ${{ runner.temp }}/media-sample-simulator-product
         run: bash test-simulator.sh
-      - name: Keep tested simulator binary
+      - name: Keep simulator evidence
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ios-simulator-media-sample
           path: |
             ${{ runner.temp }}/media-sample-simulator-product/LensBridgeMediaSampleTests
             ${{ runner.temp }}/media-sample-simulator-product/SHA256SUMS
+            ${{ runner.temp }}/media-sample-simulator-product/display/
           retention-days: 3
           if-no-files-found: error

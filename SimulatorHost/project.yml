@@ -1,0 +1,45 @@
+name: DisplayTestHost
+options:
+  minimumXcodeGenVersion: 2.44.1
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  LensBridgeMediaSample:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SUPPORTED_PLATFORMS: iphonesimulator
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  DisplayTestHost:
+    type: application
+    platform: iOS
+    sources: [DisplayTestHost.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.lensbridge.media.displaytests
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  LensBridgeMediaSampleTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [../Tests/LensBridgeMediaSampleTests]
+    dependencies:
+      - target: DisplayTestHost
+      - package: LensBridgeMediaSample
+        product: LensBridgeMediaSample
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.lensbridge.media.displaytests.xctest
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DisplayTestHost.app/DisplayTestHost"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  DisplayTestHost:
+    build:
+      targets:
+        DisplayTestHost: all
+    test:
+      targets: [LensBridgeMediaSampleTests]

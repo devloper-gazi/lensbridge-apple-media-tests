@@ -1,15 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
-work=$(mktemp -d "${TMPDIR:-/tmp}/media-tests.XXXXXXXX")
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/media-tests.XXXXXXXX")
 simulator=""
+capture_pid=""
 cleanup() {
+    if [[ -n "$capture_pid" ]]; then
+        kill "$capture_pid" >/dev/null 2>&1 || true
+        wait "$capture_pid" >/dev/null 2>&1 || true
+    fi
     if [[ -n "$simulator" ]]; then
         xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
         xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
     fi
+    rm -rf -- "$work"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 xcodebuild -version
+archive="$work/xcodegen.zip"
+curl --fail --location --retry 2 --connect-timeout 15 --max-time 120 --proto '=https' \
+    https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip --output "$archive"
+printf '%s  %s\n' a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73 "$archive" | shasum -a 256 --check
+unzip -q "$archive" -d "$work"
+# Generate the hosted test project alongside an exact copy of its local package.
+lab="$work/package"
+project="$lab/SimulatorHost"
+mkdir -p "$project"
+cp "$root/Package.swift" "$lab/"
+cp -R "$root/Sources" "$root/Tests" "$lab/"
+cp "$root/SimulatorHost/project.yml" "$root/SimulatorHost/DisplayTestHost.swift" "$project/"
+"$work/xcodegen/bin/xcodegen" generate --spec "$project/project.yml" --project "$project"
 xcrun simctl list -j runtimes > "$work/runtimes.json"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
 python3 - "$work/runtimes.json" "$sdk" > "$work/device" <<'PY'
@@ -24,11 +46,11 @@ for runtime in json.loads(Path(sys.argv[1]).read_text())["runtimes"]:
     if version[0] < 16 or version > sdk:
         continue
     for device in runtime.get("supportedDeviceTypes", []):
-        if device["name"].startswith("iPhone"):
-            options.append((device["name"] == "iPhone 13", version, device["name"], runtime["identifier"], device["identifier"]))
+        if device["identifier"] == "com.apple.CoreSimulator.SimDeviceType.iPhone-13":
+            options.append((version, device["name"], runtime["identifier"], device["identifier"]))
 if not options:
-    sys.exit("No available iPhone Simulator compatible with the current Xcode SDK")
-_, _, name, runtime, device = max(options)
+    sys.exit("No installed runtime supports iPhone 13 with the current Xcode SDK")
+_, name, runtime, device = max(options)
 print(runtime, device, sep="\n")
 print("Testing " + name + " on " + runtime, file=sys.stderr)
 PY
@@ -36,26 +58,38 @@ runtime=$(sed -n '1p' "$work/device")
 device=$(sed -n '2p' "$work/device")
 simulator=$(xcrun simctl create "LensBridge media test $$" "$device" "$runtime")
 xcrun simctl bootstatus "$simulator" -b
-xcodebuild test -scheme LensBridgeMediaSample -destination "platform=iOS Simulator,id=$simulator" \
-    -derivedDataPath "$work/DerivedData" -parallel-testing-enabled NO -resultBundlePath "$work/tests.xcresult"
+python3 "$root/SimulatorHost/capture.py" "$simulator" > "$work/capture.log" 2>&1 &
+capture_pid=$!
+rc=0
+xcodebuild test -project "$project/DisplayTestHost.xcodeproj" -scheme DisplayTestHost \
+    -destination "platform=iOS Simulator,id=$simulator" -derivedDataPath "$work/DerivedData" \
+    -parallel-testing-enabled NO -resultBundlePath "$work/tests.xcresult" || rc=$?
+cat "$work/capture.log"
+if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" && -d "$work/tests.xcresult" ]]; then
+    mkdir -p "$MEDIA_SAMPLE_ARTIFACT_DIR"
+    xcrun xcresulttool export attachments --path "$work/tests.xcresult" --output-path "$MEDIA_SAMPLE_ARTIFACT_DIR/display"
+fi
+if (( rc != 0 )); then exit "$rc"; fi
 xcrun xcresulttool get test-results summary --path "$work/tests.xcresult" > "$work/summary.json"
-python3 - "$work/summary.json" "$work/runtimes.json" "$runtime" <<'PY'
+python3 - "$work/summary.json" <<'PY'
 import json, sys
 from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text())
 print(json.dumps(summary, indent=2))
-runtime = next(r for r in json.loads(Path(sys.argv[2]).read_text())["runtimes"] if r["identifier"] == sys.argv[3])
-version = tuple(int(n) for n in runtime["version"].split(".")[:2])
-expected_skips = int(version < (17, 4))
-if (summary.get("passedTests", 0) < 10 - expected_skips or summary.get("failedTests") != 0
-        or summary.get("skippedTests") != expected_skips):
-    sys.exit("Unexpected native media test results for " + runtime["name"])
+if summary.get("passedTests") != 10 or summary.get("failedTests") != 0 or summary.get("skippedTests") != 0:
+    sys.exit("Expected all ten media tests to pass on the iPhone simulator")
 PY
 if [[ -n "${MEDIA_SAMPLE_ARTIFACT_DIR:-}" ]]; then
     name=LensBridgeMediaSampleTests
-    product="$work/DerivedData/Build/Products/Debug-iphonesimulator/$name.xctest/$name"
+    products="$work/DerivedData/Build/Products/Debug-iphonesimulator"
+    suffix="PlugIns/$name.xctest/$name"
+    product="$products/DisplayTestHost.app/$suffix"
+    if [[ ! -f "$product" ]]; then
+        installed=$(xcrun simctl get_app_container "$simulator" dev.lensbridge.media.displaytests app)
+        product="$installed/$suffix"
+    fi
+    if [[ ! -f "$product" ]]; then product="$products/$name.xctest/$name"; fi
     xcrun vtool -show-build "$product" | grep -E 'platform[[:space:]]+IOSSIMULATOR'
-    mkdir -p "$MEDIA_SAMPLE_ARTIFACT_DIR"
     cp "$product" "$MEDIA_SAMPLE_ARTIFACT_DIR/$name"
     (cd "$MEDIA_SAMPLE_ARTIFACT_DIR" && shasum -a 256 "$name" > SHA256SUMS)
 fi

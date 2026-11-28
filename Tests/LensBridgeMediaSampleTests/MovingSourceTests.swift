@@ -1,4 +1,7 @@
 import AVFoundation
+#if os(iOS)
+import UIKit
+#endif
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -63,71 +66,138 @@ final class MovingSourceTests: XCTestCase {
         XCTAssertTrue(LensBridgeMediaSample.requestImmediateDisplay(of: back))
     }
 
+    #if os(iOS)
     @MainActor func testNativeRendererDisplaysEachSelectedSourceAndClearsOnStop() async throws {
-        guard #available(iOS 17.4, macOS 14.4, *) else {
-            throw XCTSkip("Displayed pixel buffer readback requires iOS 17.4 or newer")
-        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let oldWindow = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        controller.view.backgroundColor = .black
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.view.layoutIfNeeded()
         let layer = AVSampleBufferDisplayLayer()
-        let renderer = layer.sampleBufferRenderer
-        let clock = AVSampleBufferRenderSynchronizer()
-        clock.addRenderer(renderer)
-        clock.setRate(1, time: .zero)
+        layer.frame = controller.view.bounds
+        layer.videoGravity = .resize
+        controller.view.layer.addSublayer(layer)
+        CATransaction.flush()
+        defer {
+            layer.removeFromSuperlayer()
+            window.isHidden = true
+            oldWindow?.makeKey()
+        }
         let context = CIContext()
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let fm = FileManager.default
+        let folder = try XCTUnwrap(fm.urls(for: .documentDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("MediaDisplayCheck")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
 
-        func clear() async {
-            let flushed = expectation(description: "The native video renderer completed its flush")
-            renderer.flush(removingDisplayedImage: true) { flushed.fulfill() }
-            await fulfillment(of: [flushed], timeout: 6)
-            XCTAssertNil(renderer.displayedPixelBuffer())
+        func screenshot() async throws -> Data {
+            let id = UUID().uuidString
+            let request = folder.appendingPathComponent("request.txt")
+            let result = folder.appendingPathComponent(id + ".png")
+            try Data(id.utf8).write(to: request, options: .atomic)
+            defer {
+                try? fm.removeItem(at: request)
+                try? fm.removeItem(at: result)
+            }
+            let end = ProcessInfo.processInfo.systemUptime + 18
+            repeat {
+                if fm.fileExists(atPath: result.path) { return try Data(contentsOf: result) }
+                try await Task.sleep(nanoseconds: 80_000_000)
+            } while ProcessInfo.processInfo.systemUptime < end
+            throw NSError(domain: "SimulatorScreen", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "No screenshot for the current simulator request"])
+        }
+
+        func attach(_ data: Data, name: String) {
+            let file = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            file.name = name
+            file.lifetime = .keepAlways
+            add(file)
+        }
+
+        func middleRow(_ data: Data) throws -> [UInt8] {
+            let screen = try XCTUnwrap(CIImage(data: data))
+            let small = screen.transformed(by: CGAffineTransform(scaleX: CGFloat(width) / screen.extent.width,
+                                                                  y: CGFloat(height) / screen.extent.height))
+            var row = [UInt8](repeating: 0, count: width * 4)
+            try row.withUnsafeMutableBytes { output in
+                context.render(small, toBitmap: try XCTUnwrap(output.baseAddress), rowBytes: width * 4,
+                               bounds: CGRect(x: 0, y: height / 2, width: width, height: 1),
+                               format: .RGBA8, colorSpace: space)
+            }
+            return row
+        }
+
+        func clear(_ stage: String) async throws {
+            if #available(iOS 17, *) {
+                await layer.sampleBufferRenderer.flush(removingDisplayedImage: true)
+            } else {
+                layer.flushAndRemoveImage()
+            }
+            var blackScreens = 0
+            let end = ProcessInfo.processInfo.systemUptime + 8
+            repeat {
+                let shot = try await screenshot()
+                let row = try middleRow(shot)
+                let brightest = row.indices.filter { $0 % 4 != 3 }.map { Int(row[$0]) }.max() ?? 255
+                blackScreens = brightest <= 16 ? blackScreens + 1 : 0
+                if blackScreens == 2 {
+                    attach(shot, name: stage)
+                    print("NativeDisplay clear=\(stage) maxRGB=\(brightest) consecutiveBlackScreens=2")
+                    return
+                }
+            } while ProcessInfo.processInfo.systemUptime < end
+            XCTFail("The simulator continued showing an image after \(stage)")
         }
 
         func observe(_ source: Source, tick: Int) async throws {
-            // Each source has its own clock, both far in the future of the synchronizer.
             let start: Int64 = source == .front ? 900_000_000_000 : 450_000_000_000
             let sample = try makeSample(source, frame: tick, pts: start + Int64(tick) * 33_333_333)
             XCTAssertTrue(LensBridgeMediaSample.requestImmediateDisplay(of: sample))
-            renderer.enqueue(sample)
+            if #available(iOS 17, *) { layer.sampleBufferRenderer.enqueue(sample) }
+            else { layer.enqueue(sample) }
             let expected = source == .front ? tick % width : width - 1 - tick % width
-            let end = ProcessInfo.processInfo.systemUptime + 5
+            let end = ProcessInfo.processInfo.systemUptime + 8
+            var last: Data?
+            var diagnostic = ""
             repeat {
-                if renderer.status == .failed {
-                    throw renderer.error ?? NSError(domain: "NativeSampleRenderer", code: 1)
+                let shot = try await screenshot()
+                last = shot
+                let row = try middleRow(shot)
+                let green = (0..<width).map { Int(row[$0 * 4 + 1]) }
+                let column = try XCTUnwrap(green.indices.max(by: { green[$0] < green[$1] }))
+                let colour = Int(row[column * 4]) - Int(row[column * 4 + 2])
+                let contrast = green[column] - (green.min() ?? 0)
+                diagnostic = "column=\(column) redMinusBlue=\(colour) contrast=\(contrast)"
+                if (source == .front && colour < -45) || (source == .back && colour > 45) {
+                    attach(shot, name: "wrong-source-\(tick)")
+                    XCTFail("Opposite source on the simulator display at \(tick): \(diagnostic)")
+                    return
                 }
-                if let displayed = renderer.displayedPixelBuffer() {
-                    let image = CIImage(cvPixelBuffer: displayed)
-                    XCTAssertEqual(Int(image.extent.width), width)
-                    var row = [UInt8](repeating: 0, count: width * 4)
-                    try row.withUnsafeMutableBytes { output in
-                        context.render(image, toBitmap: try XCTUnwrap(output.baseAddress), rowBytes: width * 4,
-                                       bounds: CGRect(x: 0, y: height / 2, width: width, height: 1),
-                                       format: .RGBA8, colorSpace: space)
-                    }
-                    let green = (0..<width).map { Int(row[$0 * 4 + 1]) }
-                    let column = try XCTUnwrap(green.indices.max(by: { green[$0] < green[$1] }))
-                    let colour = Int(row[column * 4]) - Int(row[column * 4 + 2])
-                    let matches = source == .front ? colour > 45 : colour < -45
-                    XCTAssertTrue(matches, "Displayed the other source after the renderer was cleared")
-                    if matches && column == expected && green[column] - (green.min() ?? 0) > 45 {
-                        print("NativeDisplay tick=\(tick) observed=\(colour > 45 ? "FRONT" : "BACK") column=\(column) redMinusBlue=\(colour)")
-                        return
-                    }
+                if abs(colour) > 45 && column == expected && contrast > 45 {
+                    attach(shot, name: "source-\(tick)")
+                    print("NativeDisplay tick=\(tick) observed=\(colour > 45 ? "FRONT" : "BACK") \(diagnostic)")
+                    return
                 }
-                try await Task.sleep(nanoseconds: 20_000_000)
             } while ProcessInfo.processInfo.systemUptime < end
-            XCTFail("No displayed marker at column \(expected) for tick \(tick)")
+            if let last { attach(last, name: "missing-source-\(tick)") }
+            XCTFail("No displayed marker at column \(expected) for tick \(tick): \(diagnostic)")
         }
         try await observe(.front, tick: 2)
         try await observe(.front, tick: 7)
-        await clear()
+        try await clear("front-to-back")
         try await observe(.back, tick: 10)
         try await observe(.back, tick: 13)
-        await clear()
+        try await clear("back-to-front")
         try await observe(.front, tick: 17)
-        await clear()
-        print("NativeDisplay stop clear completed")
-        withExtendedLifetime(layer) {}
+        try await clear("stop")
     }
+
+    #endif
 
     func testConsumerRendersMovingFrontBackFrontWithoutReplayingThePreviousFrontFrame() throws {
         let context = CIContext()
