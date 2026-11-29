@@ -1,12 +1,12 @@
 name: Native RTP receiver removal
 on:
   push:
-    branches: [test/rtp-removal-20261129]
+    branches: [test/rtp-removal-ios26-20261129]
 permissions:
   contents: read
 jobs:
   receiver-probe:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
