@@ -2,6 +2,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <UIKit/UIKit.h>
 #import <LiveKitWebRTC/LiveKitWebRTC.h>
+#include <math.h>
 
 static void Report(NSDictionary *value, NSString *file) {
     NSURL *documents = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
@@ -118,9 +119,17 @@ static void Publish(LKRTCVideoSource *source, LKRTCVideoCapturer *capturer, uint
     [source capturer:capturer didCaptureVideoFrame:frame];
 }
 
+// The generator supplies video-range Y (16...235). A decoder can preserve those
+// sample codes or expand them to 0...255. Check all frames against one mapping.
+static BOOL MatchesLuma(NSInteger decoded, NSInteger input, BOOL expanded) {
+    NSInteger expected = expanded ? lround((input - 16) * 255.0 / 219.0) : input;
+    return labs(decoded - expected) <= 3;
+}
+
 static NSDictionary *State(LKRTCPeerConnection *pc) {
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     NSMutableArray *streams = [NSMutableArray new];
+    NSMutableSet<NSString *> *videoCodecs = [NSMutableSet new];
     __block BOOL selectedPairSucceeded=NO;
     [pc statisticsWithCompletionHandler:^(LKRTCStatisticsReport *report) {
         for (LKRTCStatistics *row in report.statistics.allValues) {
@@ -131,6 +140,11 @@ static NSDictionary *State(LKRTCPeerConnection *pc) {
                     if ([pair.type isEqualToString:@"candidate-pair"] && [pair.values[@"state"] isEqual:@"succeeded"])
                         selectedPairSucceeded=YES;
                 }
+            }
+            if ([row.type isEqualToString:@"inbound-rtp"] || [row.type isEqualToString:@"outbound-rtp"]) {
+                NSString *codecId = (NSString *)row.values[@"codecId"];
+                NSString *mime = codecId ? (NSString *)report.statistics[codecId].values[@"mimeType"] : nil;
+                if ([mime hasPrefix:@"video/"]) [videoCodecs addObject:mime];
             }
             if (![@[@"candidate-pair", @"inbound-rtp", @"outbound-rtp", @"transport", @"codec"] containsObject:row.type]) continue;
             NSMutableDictionary *data = [@{@"type":row.type} mutableCopy];
@@ -143,7 +157,8 @@ static NSDictionary *State(LKRTCPeerConnection *pc) {
     }];
     Check(dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC)) == 0, @"Stats timeout");
     return @{@"iceState":@(pc.iceConnectionState), @"connectionState":@(pc.connectionState),
-             @"selectedPairSucceeded":@(selectedPairSucceeded), @"streams":streams};
+             @"selectedPairSucceeded":@(selectedPairSucceeded), @"streams":streams,
+             @"videoCodecs": [videoCodecs.allObjects sortedArrayUsingSelector:@selector(compare:)]};
 }
 
 static void Probe(void) {
@@ -209,7 +224,8 @@ static void Probe(void) {
                  @"distinctEqualTrackWrappers":@YES, @"removedTrackMatched":@YES, @"retainedSiblingMatched":@YES},
                @"receiver-identity.json");
         NSUInteger afterNegotiation=sampleB.frames;
-        for (int i=0; i<400 && (sampleB.frames<afterNegotiation+5 || labs(sampleB.luma-110)>=15); i++) {
+        for (int i=0; i<400 && (sampleB.frames<afterNegotiation+5 ||
+                  !(MatchesLuma(sampleB.luma,110,NO) || MatchesLuma(sampleB.luma,110,YES))); i++) {
             @autoreleasepool { Publish(sourceB,captureB,110); }
             [NSThread sleepForTimeInterval:0.05];
         }
@@ -218,12 +234,19 @@ static void Probe(void) {
                  @"luma":@(sampleB.luma)}, @"media-after.json");
         for (NSDictionary *transport in @[txBefore,rxBefore,txAfter,rxAfter])
             Check([transport[@"selectedPairSucceeded"] boolValue], @"No successful selected ICE pair");
-        Check(aBefore>=4 && labs(yA-65)<15 && bBefore>=4 && labs(yB-205)<15, @"Missing independent decoded pixels before removal");
-        Check(sampleB.frames>=afterNegotiation+5 && labs(sampleB.luma-110)<15, @"Sibling did not decode new content");
+        Check(aBefore>=4 && bBefore>=4 && sampleB.frames>=afterNegotiation+5, @"Insufficient decoded frames");
+        NSInteger yAfter=sampleB.luma;
+        BOOL preserved = MatchesLuma(yA,65,NO) && MatchesLuma(yB,205,NO) && MatchesLuma(yAfter,110,NO);
+        BOOL expanded = MatchesLuma(yA,65,YES) && MatchesLuma(yB,205,YES) && MatchesLuma(yAfter,110,YES);
+        Check(preserved != expanded, @"Decoded luma values did not follow one common video range conversion");
+        Check([rxBefore[@"videoCodecs"] count] && [rxAfter[@"videoCodecs"] count], @"Missing negotiated inbound codec");
         NSDictionary *metrics = @{@"added":@2, @"removed":@1, @"distinctEqualReceiverWrappers":@YES,
             @"distinctEqualTrackWrappers":@YES, @"removedTrackMatched":@YES, @"retainedSiblingMatched":@YES,
             @"removedFramesBefore":@(aBefore), @"siblingFramesBefore":@(bBefore), @"originalLuma":@(yA), @"siblingOriginalLuma":@(yB),
-            @"siblingFramesAfterRenegotiation":@(sampleB.frames-afterNegotiation), @"newSiblingLuma":@(sampleB.luma)};
+            @"siblingFramesAfterRenegotiation":@(sampleB.frames-afterNegotiation), @"newSiblingLuma":@(yAfter),
+            @"inputVideoRangeLuma":@[@65,@205,@110], @"observedDecodedLuma":@[@(yA),@(yB),@(yAfter)],
+            @"lumaMapping":expanded ? @"video-to-full" : @"preserved", @"tolerancePerSample":@3,
+            @"negotiatedInboundCodecsBefore":rxBefore[@"videoCodecs"], @"negotiatedInboundCodecsAfter":rxAfter[@"videoCodecs"]};
         Report(metrics, @"metrics.json");
         [a removeRenderer:sampleA]; [b removeRenderer:sampleB];
         rx.delegate=nil; [rx close]; [tx close];
