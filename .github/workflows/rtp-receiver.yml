@@ -1,12 +1,16 @@
-name: Native RTP receiver removal
+name: Native NV12 crop and receiver removal
 on:
   push:
-    branches: [test/rtp-removal-20261129]
+    branches: [test/nv12-position-crop-20261129]
 permissions:
   contents: read
 jobs:
   receiver-probe:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -17,7 +21,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: native-receiver-measurements
+          name: native-receiver-measurements-${{ matrix.runner }}
           path: ${{ runner.temp }}/receiver-results
           if-no-files-found: error
           retention-days: 3

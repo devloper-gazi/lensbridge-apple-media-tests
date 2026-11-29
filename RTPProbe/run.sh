@@ -64,7 +64,7 @@ for i in {1..150}; do
     if [[ -f "$container/Documents/metrics.json" || -f "$container/Documents/failure.json" ]]; then break; fi
     sleep 1
 done
-for name in environment media-before receiver-identity media-after metrics failure; do
+for name in environment crop-range media-before receiver-identity media-after metrics failure; do
     if [[ -f "$container/Documents/$name.json" ]]; then
         cp "$container/Documents/$name.json" "$RUNNER_TEMP/receiver-results/"
         python3 -m json.tool "$container/Documents/$name.json"

@@ -161,8 +161,60 @@ static NSDictionary *State(LKRTCPeerConnection *pc) {
              @"videoCodecs": [videoCodecs.allObjects sortedArrayUsingSelector:@selector(compare:)]};
 }
 
+static uint8_t CropLuma(int x, int y) {
+    if (x == 2 && y == 2) return 8;
+    if (x == 13 && y == 7) return 247;
+    return (uint8_t)(20 + x + y);
+}
+
+static NSDictionary *MeasureCrop(OSType format) {
+    CVPixelBufferRef pixel = NULL;
+    CVReturn created = CVPixelBufferCreate(NULL, 18, 10, format, NULL, &pixel);
+    Check(created == kCVReturnSuccess && pixel, @"Could not allocate the crop input");
+    Check(CVPixelBufferLockBaseAddress(pixel, 0) == kCVReturnSuccess, @"Could not lock the input");
+    uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(pixel, 0);
+    uint8_t *chroma = CVPixelBufferGetBaseAddressOfPlane(pixel, 1);
+    size_t strideY = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
+    size_t strideUV = CVPixelBufferGetBytesPerRowOfPlane(pixel, 1);
+    for (int y = 0; y < 10; y++) {
+        for (int x = 0; x < 18; x++) luma[y * strideY + x] = CropLuma(x, y);
+    }
+    for (int y = 0; y < 5; y++) {
+        for (int x = 0; x < 9; x++) {
+            chroma[y * strideUV + 2 * x] = (uint8_t)(60 + x + 3 * y);
+            chroma[y * strideUV + 2 * x + 1] = (uint8_t)(190 - 2 * x - y);
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, 0);
+    LKRTCCVPixelBuffer *wrapped = [[LKRTCCVPixelBuffer alloc] initWithPixelBuffer:pixel
+        adaptedWidth:12 adaptedHeight:6 cropWidth:12 cropHeight:6 cropX:2 cropY:2];
+    CVPixelBufferRelease(pixel);
+    id<LKRTCI420Buffer> image = [wrapped toI420];
+    Check(image && image.width == 12 && image.height == 6, @"Invalid crop output dimensions");
+    int changedY = 0, changedU = 0, changedV = 0;
+    for (int y = 0; y < 6; y++) {
+        for (int x = 0; x < 12; x++) {
+            if (image.dataY[y * image.strideY + x] != CropLuma(x + 2, y + 2)) changedY++;
+        }
+    }
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 6; x++) {
+            if (image.dataU[y * image.strideU + x] != 60 + (x + 1) + 3 * (y + 1)) changedU++;
+            if (image.dataV[y * image.strideV + x] != 190 - 2 * (x + 1) - (y + 1)) changedV++;
+        }
+    }
+    return @{@"firstY": @(image.dataY[0]), @"lastY": @(image.dataY[5 * image.strideY + 11]),
+             @"changedY": @(changedY), @"changedCb": @(changedU), @"changedCr": @(changedV),
+             @"samples": @{@"Y": @72, @"Cb": @18, @"Cr": @18},
+             @"passed": @(changedY == 0 && changedU == 0 && changedV == 0)};
+}
+
 static void Probe(void) {
     @autoreleasepool {
+        NSDictionary *full = MeasureCrop(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+        NSDictionary *video = MeasureCrop(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        Report(@{@"420f": full, @"420v": video}, @"crop-range.json");
+        Check([full[@"passed"] boolValue] && [video[@"passed"] boolValue], @"Cropped sample values changed");
         Check(LKRTCInitializeSSL(), @"WebRTC SSL initialization failed");
         LKRTCDefaultVideoEncoderFactory *encoders = [LKRTCDefaultVideoEncoderFactory new];
         encoders.preferredCodec = [[LKRTCVideoCodecInfo alloc] initWithName:@"VP8"];
