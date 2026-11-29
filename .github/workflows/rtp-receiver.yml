@@ -15,6 +15,7 @@ jobs:
       - run: shasum -a 256 --check SHA256SUMS
       - run: bash RTPProbe/run.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: native-receiver-measurements
           path: ${{ runner.temp }}/receiver-results

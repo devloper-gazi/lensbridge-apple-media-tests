@@ -1,9 +1,16 @@
 #import <Foundation/Foundation.h>
 #import <CoreVideo/CoreVideo.h>
+#import <UIKit/UIKit.h>
 #import <LiveKitWebRTC/LiveKitWebRTC.h>
 
+static void Report(NSDictionary *value, NSString *file) {
+    NSURL *documents = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:NULL];
+    [data writeToURL:[documents URLByAppendingPathComponent:file] atomically:YES];
+}
+
 static void Check(BOOL ok, NSString *message) {
-    if (!ok) { fprintf(stderr, "FAIL: %s\n", message.UTF8String); exit(1); }
+    if (!ok) { Report(@{@"error":message}, @"failure.json"); exit(1); }
 }
 
 // WebRTC completion blocks run on its signaling thread. A blocking exchange is
@@ -111,11 +118,41 @@ static void Publish(LKRTCVideoSource *source, LKRTCVideoCapturer *capturer, uint
     [source capturer:capturer didCaptureVideoFrame:frame];
 }
 
-int main(void) {
+static NSDictionary *State(LKRTCPeerConnection *pc) {
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    NSMutableArray *streams = [NSMutableArray new];
+    __block BOOL selectedPairSucceeded=NO;
+    [pc statisticsWithCompletionHandler:^(LKRTCStatisticsReport *report) {
+        for (LKRTCStatistics *row in report.statistics.allValues) {
+            if ([row.type isEqualToString:@"transport"]) {
+                NSString *selected = (NSString *)row.values[@"selectedCandidatePairId"];
+                if (selected) {
+                    LKRTCStatistics *pair = report.statistics[selected];
+                    if ([pair.type isEqualToString:@"candidate-pair"] && [pair.values[@"state"] isEqual:@"succeeded"])
+                        selectedPairSucceeded=YES;
+                }
+            }
+            if (![@[@"candidate-pair", @"inbound-rtp", @"outbound-rtp", @"transport", @"codec"] containsObject:row.type]) continue;
+            NSMutableDictionary *data = [@{@"type":row.type} mutableCopy];
+            for (NSString *name in @[@"state", @"nominated", @"framesReceived", @"framesDecoded", @"framesEncoded",
+                    @"packetsSent", @"packetsReceived", @"dtlsState", @"iceState", @"mimeType"])
+                if (row.values[name]) data[name]=row.values[name];
+            [streams addObject:data];
+        }
+        dispatch_semaphore_signal(ready);
+    }];
+    Check(dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC)) == 0, @"Stats timeout");
+    return @{@"iceState":@(pc.iceConnectionState), @"connectionState":@(pc.connectionState),
+             @"selectedPairSucceeded":@(selectedPairSucceeded), @"streams":streams};
+}
+
+static void Probe(void) {
     @autoreleasepool {
         Check(LKRTCInitializeSSL(), @"WebRTC SSL initialization failed");
+        LKRTCDefaultVideoEncoderFactory *encoders = [LKRTCDefaultVideoEncoderFactory new];
+        encoders.preferredCodec = [[LKRTCVideoCodecInfo alloc] initWithName:@"VP8"];
         LKRTCPeerConnectionFactory *factory = [[LKRTCPeerConnectionFactory alloc]
-            initWithEncoderFactory:[LKRTCDefaultVideoEncoderFactory new] decoderFactory:[LKRTCDefaultVideoDecoderFactory new]];
+            initWithEncoderFactory:encoders decoderFactory:[LKRTCDefaultVideoDecoderFactory new]];
         LKRTCConfiguration *configuration = [LKRTCConfiguration new];
         configuration.sdpSemantics = LKRTCSdpSemanticsUnifiedPlan;
         configuration.iceServers = @[];
@@ -149,9 +186,11 @@ int main(void) {
             @autoreleasepool { Publish(sourceA,captureA,65); Publish(sourceB,captureB,205); }
             [NSThread sleepForTimeInterval:0.05];
         }
-        Check(sampleA.frames>=4 && labs(sampleA.luma-65)<15 && sampleB.frames>=4 && labs(sampleB.luma-205)<15,
-              @"Missing independent decoded pixels before removal");
+        NSDictionary *txBefore=State(tx), *rxBefore=State(rx);
+        Report(@{@"tx":txBefore, @"rx":rxBefore, @"a":@(sampleA.frames), @"b":@(sampleB.frames),
+                 @"lumaA":@(sampleA.luma), @"lumaB":@(sampleB.luma)}, @"media-before.json");
         NSUInteger aBefore=sampleA.frames, bBefore=sampleB.frames;
+        NSInteger yA=sampleA.luma, yB=sampleB.luma;
         Check([tx removeTrack:senderA], @"removeTrack failed");
         Exchange(tx,rx,options);
         LKRTCRtpReceiver *removed=nil;
@@ -166,20 +205,44 @@ int main(void) {
         for (LKRTCRtpReceiver *current in rx.receivers)
             if ([current isEqual:sibling] && [current.track isEqual:b]) siblingStillPresent=YES;
         Check(siblingStillPresent, @"Sibling receiver no longer present");
+        Report(@{@"added":@2, @"removed":@1, @"distinctEqualReceiverWrappers":@YES,
+                 @"distinctEqualTrackWrappers":@YES, @"removedTrackMatched":@YES, @"retainedSiblingMatched":@YES},
+               @"receiver-identity.json");
         NSUInteger afterNegotiation=sampleB.frames;
         for (int i=0; i<400 && (sampleB.frames<afterNegotiation+5 || labs(sampleB.luma-110)>=15); i++) {
             @autoreleasepool { Publish(sourceB,captureB,110); }
             [NSThread sleepForTimeInterval:0.05];
         }
+        NSDictionary *txAfter=State(tx), *rxAfter=State(rx);
+        Report(@{@"tx":txAfter, @"rx":rxAfter, @"frames":@(sampleB.frames-afterNegotiation),
+                 @"luma":@(sampleB.luma)}, @"media-after.json");
+        for (NSDictionary *transport in @[txBefore,rxBefore,txAfter,rxAfter])
+            Check([transport[@"selectedPairSucceeded"] boolValue], @"No successful selected ICE pair");
+        Check(aBefore>=4 && labs(yA-65)<15 && bBefore>=4 && labs(yB-205)<15, @"Missing independent decoded pixels before removal");
         Check(sampleB.frames>=afterNegotiation+5 && labs(sampleB.luma-110)<15, @"Sibling did not decode new content");
         NSDictionary *metrics = @{@"added":@2, @"removed":@1, @"distinctEqualReceiverWrappers":@YES,
             @"distinctEqualTrackWrappers":@YES, @"removedTrackMatched":@YES, @"retainedSiblingMatched":@YES,
-            @"removedFramesBefore":@(aBefore), @"siblingFramesBefore":@(bBefore),
+            @"removedFramesBefore":@(aBefore), @"siblingFramesBefore":@(bBefore), @"originalLuma":@(yA), @"siblingOriginalLuma":@(yB),
             @"siblingFramesAfterRenegotiation":@(sampleB.frames-afterNegotiation), @"newSiblingLuma":@(sampleB.luma)};
-        NSData *json = [NSJSONSerialization dataWithJSONObject:metrics options:NSJSONWritingSortedKeys error:NULL];
-        fwrite(json.bytes, 1, json.length, stdout); fputc('\n', stdout);
+        Report(metrics, @"metrics.json");
         [a removeRenderer:sampleA]; [b removeRenderer:sampleB];
         rx.delegate=nil; [rx close]; [tx close];
     }
-    return 0;
+}
+
+@interface ProbeApp : UIResponder <UIApplicationDelegate>
+@property (nonatomic, strong) UIWindow *window;
+@end
+@implementation ProbeApp
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.rootViewController = [UIViewController new];
+    [self.window makeKeyAndVisible];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ Probe(); });
+    return YES;
+}
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(ProbeApp.class)); }
 }
