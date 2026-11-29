@@ -1,0 +1,22 @@
+name: Native RTP receiver removal
+on:
+  push:
+    branches: [test/rtp-removal-20261129]
+permissions:
+  contents: read
+jobs:
+  receiver-probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: shasum -a 256 --check SHA256SUMS
+      - run: bash RTPProbe/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-receiver-measurements
+          path: ${{ runner.temp }}/receiver-results
+          if-no-files-found: error
+          retention-days: 3
